@@ -2,7 +2,7 @@
 name = "homelab-hub-desktop"
 version = "0.1.0"
 description = "Lightweight Windows desktop monitor for Homelab Hub"
-authors = ["Homelab Hub Contributors"]
+authors = ["panmanzee"]
 license = "MIT"
 edition = "2021"
 

@@ -155,6 +155,8 @@ jobs:
           headers="$(curl -sI -u viewer:secret http://127.0.0.1:18080/data.json)"
           echo "$headers" | grep -qi 'cache-control: no-store'
           echo "$headers" | grep -qi 'content-security-policy:'
+          echo "$headers" | grep -qi 'x-frame-options: deny'
+          curl -sI -u viewer:secret http://127.0.0.1:18080/ | grep -qi 'x-frame-options: deny'
 
   html-check:
     name: HTML, CSP & static asset check
@@ -266,10 +268,10 @@ jobs:
 
           json.loads(pathlib.Path("demo/data.json").read_text(encoding="utf-8"))
 
-          nginx_conf = pathlib.Path("deploy/nginx.conf").read_text(encoding="utf-8")
+          nginx_conf = pathlib.Path("deploy/nginx-security-headers.conf").read_text(encoding="utf-8")
           for header in ("Content-Security-Policy", "frame-ancestors 'none'", "X-Frame-Options", "X-Content-Type-Options"):
               if header not in nginx_conf:
-                  errors.append(f"Missing '{header}' in deploy/nginx.conf")
+                  errors.append(f"Missing '{header}' in deploy/nginx-security-headers.conf")
 
           if errors:
               print("\n".join(errors), file=sys.stderr)

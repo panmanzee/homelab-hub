@@ -124,6 +124,14 @@ async fn save_settings(
 }
 
 #[tauri::command]
+fn check_insecure_auth(state: State<'_, AppState>, input: SaveSettingsInput) -> bool {
+    let current = state.settings.lock().expect("settings lock");
+    settings::apply_input(&current, input)
+        .map(|candidate| settings::basic_auth_over_insecure_http(&candidate))
+        .unwrap_or(false)
+}
+
+#[tauri::command]
 async fn test_connection(
     state: State<'_, AppState>,
     input: SaveSettingsInput,
@@ -284,6 +292,7 @@ pub fn run() {
             get_settings,
             save_settings,
             test_connection,
+            check_insecure_auth,
             open_external_url,
         ])
         .run(tauri::generate_context!())

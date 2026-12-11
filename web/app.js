@@ -1241,6 +1241,18 @@ function readSettingsForm() {
   };
 }
 
+async function updateAuthWarning() {
+  const warn = document.getElementById("settings-warning");
+  if (!warn) return;
+  let insecure = false;
+  try {
+    insecure = Boolean(await TAURI.core.invoke("check_insecure_auth", { input: readSettingsForm() }));
+  } catch (err) {
+    insecure = false;
+  }
+  setVisible(warn, insecure);
+}
+
 function setModalBusy(busy) {
   for (const id of ["settings-test", "settings-save", "settings-cancel"]) {
     const btn = document.getElementById(id);
@@ -1272,6 +1284,7 @@ async function openSettingsModal() {
     setModalStatus(String(err), "bad");
   }
   setVisible(modal, true);
+  updateAuthWarning();
   document.getElementById("set-url").focus();
 }
 
@@ -1312,6 +1325,10 @@ function setupDesktopControls() {
   window.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && modal && !modal.hidden) closeSettingsModal();
   });
+
+  for (const id of ["set-url", "set-user", "set-pass", "set-clear-pass"]) {
+    document.getElementById(id)?.addEventListener("input", updateAuthWarning);
+  }
 
   document.getElementById("settings-test")?.addEventListener("click", async () => {
     setModalBusy(true);

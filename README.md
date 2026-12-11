@@ -4,7 +4,7 @@ A lightweight, read-only homelab status dashboard and compact desktop companion 
 
 ![Homelab Hub demo dashboard](docs/img/demo.png)
 
-> *Preview using `demo/data.json`: start the web UI and open `?demo=1` (for example `http://127.0.0.1:8080/?demo=1`) to explore interactively.*
+> *Preview using `demo/data.json`: open `?demo=1` on the web UI (`http://127.0.0.1:8080/web/?demo=1` with the Python server below, `http://127.0.0.1:8080/?demo=1` with Docker Compose) to explore interactively.*
 
 ## What It Is
 
@@ -27,7 +27,7 @@ Run a local static server from the repository root and pass `?demo=1`:
 python3 -m http.server 8080 --bind 127.0.0.1
 ```
 
-Open `http://127.0.0.1:8080/web/?demo=1` to explore the UI using `demo/data.json` (`pve1`, `example.lan`, `web-app`, `192.0.2.x`).
+Open `http://127.0.0.1:8080/web/?demo=1` (the server root is the repository, so the UI lives under `/web/`; the Docker stack serves it at `/?demo=1` instead) to explore the UI using `demo/data.json` (`pve1`, `example.lan`, `web-app`, `192.0.2.x`).
 
 ### 2. Docker Compose (Recommended for Servers)
 
@@ -78,15 +78,17 @@ Run it on a systemd timer or cron job and serve `web/` + `data.json` over localh
 
 ### 4. Windows Desktop App
 
-1. Download the `.msi` or `.exe` installer (and verify against `SHA256SUMS.txt`) from the [GitHub Releases](../../releases) page (built by CI from `desktop/`), or build locally on Windows with Rust + WebView2:
+1. Download the `.msi` or `.exe` installer from the [GitHub Releases](../../releases) page (built by CI from `desktop/`), or build locally on Windows with Rust + WebView2:
 
    ```powershell
    cd desktop
    npx --yes @tauri-apps/cli@2.13.0 build -- --locked
    ```
 
+   > **Note:** The Windows installers are unsigned, so Windows SmartScreen will show an "unknown publisher" warning. `SHA256SUMS.txt` (published with each release) only detects corrupted or incomplete downloads; it does not prove authenticity, because it is hosted next to the installers. Build from source if you need stronger assurance.
+
 2. Launch **Homelab Hub**, click the gear icon (or right-click the tray icon -> **Settings...**), and enter your `data.json` URL (for example `http://127.0.0.1:8080/data.json` or `https://hub.example.lan/data.json`).
-3. If your endpoint uses HTTP Basic Auth, enter your username and password, then click **Test Connection** and **Save**.
+3. If your endpoint uses HTTP Basic Auth, enter your username and password, then click **Test Connection** and **Save**. Use an `https://` URL with Basic Auth; the Settings dialog shows a warning when credentials would go over plain `http://` to a non-loopback host.
 4. Leave the app running in the system tray to get Windows notifications whenever a monitored URL or container transitions from UP to DOWN.
 
 ---
@@ -176,7 +178,7 @@ Non-recursively inspects configured directories to report the newest entry's age
 
 ### `extras` (Optional Plugins, Off by Default)
 
-`extras.enabled` defaults to `false`. When enabled, the collector loads `*.py` modules (excluding `_*`) from `extras.dir` (filtered by `extras.allow` if non-empty) and calls `collect(context) -> dict` with a bounded `extras.timeout_s`. All plugin output passes through `redact()`. See [collector/extras/README.md](collector/extras/README.md).
+`extras.enabled` defaults to `false`. When enabled, the collector loads `*.py` modules (excluding `_*`) from `extras.dir` (filtered by `extras.allow` if non-empty) and calls `collect(context) -> dict` with a bounded `extras.timeout_s`. All plugin output passes through `redact()`, but the plugins themselves are arbitrary Python run with the collector's privileges, so `extras.dir` must be a directory only you can write to and whose contents you trust. See [collector/extras/README.md](collector/extras/README.md).
 
 ### `links` & `ui`
 
@@ -196,7 +198,7 @@ Homelab Hub is built around read-only access and safe defaults:
 1. **Localhost-first:** Docker binds `127.0.0.1:8080` by default; exposing it on LAN or Tailscale requires setting `HUB_BIND_ADDR` explicitly.
 2. **Read-only everywhere:** Collector uses read-only APIs (`PVEAuditor`, `GET /containers/json`), `nginx.conf` rejects everything except `GET` and `HEAD`, and the UI has no control buttons.
 3. **Secret redaction:** Credentials stay in env vars or `chmod 0600` token files—never in `config.yaml` or `data.json`. A final `redact()` pass drops secret-looking keys and scrubs secret values before writing `data.json`.
-4. **Hardened Web & Desktop:** Strict CSP (`default-src 'none'`), zero external assets or telemetry, non-root read-only containers (with `web` isolated on a separate bridge network from `collector`), and minimal Tauri capabilities (`core:event:allow-listen`, `core:event:allow-unlisten`, and `notification:default` only).
+4. **Hardened Web & Desktop:** Strict CSP (`default-src 'none'`), zero external assets or telemetry, non-root read-only containers (with `web` and `collector` on separate bridge networks so they cannot talk to each other; this is not an egress firewall), and minimal Tauri capabilities (`core:event:allow-listen`, `core:event:allow-unlisten`, and `notification:default` only).
 
 See [SECURITY.md](SECURITY.md) for full details and vulnerability reporting instructions.
 
@@ -211,13 +213,13 @@ No. All sources can be toggled independently in `config.yaml`. For example, you 
 So you never accidentally expose homelab status on an untrusted network. When you are ready to reach it from another device or the desktop app, set `HUB_BIND_ADDR` to your Tailscale IP or trusted LAN IP and optionally enable `deploy/auth/.htpasswd`.
 
 **How do I connect the Windows desktop app over Tailscale?**
-Bind the server's `web` container to its Tailscale IP (`HUB_BIND_ADDR=<tailscale-ip>`) or put it behind your Tailscale HTTPS reverse proxy, then enter `http://<tailscale-ip>:8080/data.json` (or your Tailscale MagicDNS HTTPS URL) in the desktop app's **Settings** dialog.
+Bind the server's `web` container to its Tailscale IP (`HUB_BIND_ADDR=<tailscale-ip>`) or put it behind your Tailscale HTTPS reverse proxy, then enter its URL in the desktop app's **Settings** dialog. Prefer HTTPS (for example `tailscale serve` in front of `127.0.0.1:8080`, giving an `https://` URL on your tailnet name) over `http://<tailscale-ip>:8080/data.json`, especially with Basic Auth: over plain `http://` the password is sent unencrypted, and the desktop app shows a warning in **Settings** when you enter credentials for a non-loopback `http://` URL.
 
 **Does the desktop app send telemetry or store my password in plain view?**
 No. There is zero telemetry. It only requests the `data.json` URL you configure; HTTP Basic Auth passwords are stored in the OS credential manager (Windows Credential Manager / DPAPI on Windows) rather than `settings.json`, are cleared automatically if you switch to a different `data.json` origin without entering a new password, and are never sent back to the WebView.
 
 **How do I add custom feeds like cron jobs, CI runs, or quotas?**
-Write a small read-only plugin in `collector/extras/` implementing `collect(context) -> dict` and enable `extras.enabled: true` in `config.yaml`. See [collector/extras/README.md](collector/extras/README.md).
+Write a small read-only plugin in `collector/extras/` implementing `collect(context) -> dict` and enable `extras.enabled: true` in `config.yaml` (plugins run Python code from `extras.dir`, so only point it at a trusted directory). See [collector/extras/README.md](collector/extras/README.md).
 
 ---
 

@@ -72,6 +72,7 @@ services:
       - ../web:/srv/web:ro
       - ../demo:/srv/demo:ro
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx-security-headers.conf:/etc/nginx/nginx-security-headers.conf:ro
       - ./auth:/etc/nginx/auth:ro
       - hub_data:/data:ro
     depends_on:

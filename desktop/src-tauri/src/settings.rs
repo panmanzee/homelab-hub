@@ -108,6 +108,25 @@ pub fn validate_data_url(raw: &str) -> Result<String, String> {
     Ok(parsed.to_string())
 }
 
+/// True when Basic Auth credentials would be sent over plain `http://` to a non-loopback host.
+pub fn basic_auth_over_insecure_http(settings: &AppSettings) -> bool {
+    if settings.username.is_empty() && settings.password.is_empty() {
+        return false;
+    }
+    let Ok(url) = Url::parse(settings.data_url.trim()) else {
+        return false;
+    };
+    if url.scheme() != "http" {
+        return false;
+    }
+    match url.host() {
+        Some(url::Host::Domain(d)) => !d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => !ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => !ip.is_loopback(),
+        None => false,
+    }
+}
+
 pub fn validate_external_url(raw: &str) -> Result<String, String> {
     let validated = validate_data_url(raw)?;
     if validated.is_empty() {
@@ -263,6 +282,51 @@ mod tests {
             validate_data_url("http://192.0.2.10:8080/data.json").unwrap(),
             "http://192.0.2.10:8080/data.json"
         );
+    }
+
+    #[test]
+    fn detects_basic_auth_over_plain_http() {
+        let with = |url: &str, user: &str, pass: &str| AppSettings {
+            data_url: url.to_string(),
+            username: user.to_string(),
+            password: pass.to_string(),
+            ..AppSettings::default()
+        };
+        assert!(basic_auth_over_insecure_http(&with(
+            "http://192.0.2.5:8080/data.json",
+            "viewer",
+            "pw"
+        )));
+        assert!(basic_auth_over_insecure_http(&with(
+            "http://hub.example.lan/data.json",
+            "viewer",
+            ""
+        )));
+        assert!(!basic_auth_over_insecure_http(&with(
+            "https://hub.example.lan/data.json",
+            "viewer",
+            "pw"
+        )));
+        assert!(!basic_auth_over_insecure_http(&with(
+            "http://127.0.0.1:8080/data.json",
+            "viewer",
+            "pw"
+        )));
+        assert!(!basic_auth_over_insecure_http(&with(
+            "http://localhost:8080/data.json",
+            "viewer",
+            "pw"
+        )));
+        assert!(!basic_auth_over_insecure_http(&with(
+            "http://[::1]:8080/data.json",
+            "viewer",
+            "pw"
+        )));
+        assert!(!basic_auth_over_insecure_http(&with(
+            "http://192.0.2.5:8080/data.json",
+            "",
+            ""
+        )));
     }
 
     #[test]

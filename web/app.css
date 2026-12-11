@@ -927,6 +927,12 @@ body.desktop-mode .app-window {
   color: var(--good);
 }
 
+.modal-status.status-warn {
+  border-color: rgba(240, 192, 96, 0.45);
+  background: rgba(240, 192, 96, 0.12);
+  color: var(--warn);
+}
+
 .modal-status.status-bad {
   border-color: rgba(242, 135, 154, 0.45);
   background: rgba(242, 135, 154, 0.12);

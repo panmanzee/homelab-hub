@@ -21,6 +21,10 @@ npx --yes @tauri-apps/cli@2.13.0 build -- --locked
 
 Installers are written to `desktop/src-tauri/target/release/bundle/msi/` and `desktop/src-tauri/target/release/bundle/nsis/`. (`SHA256SUMS.txt` is only produced by CI in `dist-installers/` via `.github/workflows/desktop.yml` for GitHub Releases.)
 
+## Unsigned Installers
+
+The Windows installers are not code-signed, so SmartScreen will show an "unknown publisher" warning. `SHA256SUMS.txt` only detects corrupted or incomplete downloads; it does not prove authenticity since it is published alongside the installers.
+
 ## Running Rust Unit Tests
 
 ```powershell

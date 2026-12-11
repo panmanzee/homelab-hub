@@ -201,6 +201,7 @@
           <input type="checkbox" id="set-insecure">
           <span>Allow self-signed / invalid TLS certificates</span>
         </label>
+        <div class="modal-status status-warn hidden" id="settings-warning" role="alert" hidden>Warning: Basic Auth over plain http:// sends your password unencrypted. Use an https:// URL (for example via tailscale serve) unless the host is this machine.</div>
         <div class="modal-status hidden" id="settings-status" hidden></div>
       </div>
       <div class="modal-actions">

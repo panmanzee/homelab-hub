@@ -6,6 +6,7 @@ RUN mkdir -p /srv/web /srv/demo /etc/nginx/auth /data \
     && chmod 0755 /srv/web /srv/demo /etc/nginx/auth /data
 
 COPY --chmod=0644 deploy/nginx.conf /etc/nginx/conf.d/default.conf
+COPY --chmod=0644 deploy/nginx-security-headers.conf /etc/nginx/nginx-security-headers.conf
 COPY --chmod=0755 deploy/nginx-auth.sh /docker-entrypoint.d/05-optional-auth.sh
 COPY web/ /srv/web/
 COPY demo/ /srv/demo/
