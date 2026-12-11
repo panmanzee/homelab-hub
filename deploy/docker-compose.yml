@@ -41,7 +41,7 @@ services:
       - hub_data:/data:rw
       # Optional host metrics mounts (set proc_root/sys_hwmon_glob in config.yaml):
       # - /proc:/host/proc:ro
-      # - /sys/class/hwmon:/host/sys/class/hwmon:ro
+      # - /sys:/host/sys:ro
       # Optional Docker status (prefer a read-only docker-socket-proxy over docker.sock):
       # - /var/run/docker.sock:/var/run/docker.sock:ro
       # Optional Proxmox API token file (readable by UID 10001):

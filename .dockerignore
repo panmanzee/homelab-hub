@@ -7,6 +7,9 @@ __pycache__/
 .pytest_cache/
 collector/config.yaml
 collector/tests/
+.env
+deploy/.env
+*.token
 deploy/auth/.htpasswd
 deploy/*.htpasswd
 *.htpasswd

@@ -19,7 +19,7 @@ cd desktop
 npx --yes @tauri-apps/cli@2.13.0 build -- --locked
 ```
 
-Installers and `SHA256SUMS.txt` are written to `desktop/src-tauri/target/release/bundle/msi/` and `desktop/src-tauri/target/release/bundle/nsis/`.
+Installers are written to `desktop/src-tauri/target/release/bundle/msi/` and `desktop/src-tauri/target/release/bundle/nsis/`. (`SHA256SUMS.txt` is only produced by CI in `dist-installers/` via `.github/workflows/desktop.yml` for GitHub Releases.)
 
 ## Running Rust Unit Tests
 

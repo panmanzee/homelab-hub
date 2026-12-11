@@ -62,11 +62,11 @@ Open `http://127.0.0.1:8080/web/?demo=1` to explore the UI using `demo/data.json
 
    **Optional Proxmox token & host mounts:**
    - Pass `PVE_API_TOKEN` in `deploy/.env` (and uncomment it in `deploy/docker-compose.yml`), or mount a `chown 10001:10001` + `chmod 0600` token file.
-   - Uncomment the `/proc` and `/sys/class/hwmon` read-only mounts in `deploy/docker-compose.yml` if you want host CPU/RAM/temperature metrics inside the collector container (and point `sources.host.proc_root` / `sys_hwmon_glob` at `/host/proc` and `/host/sys/class/hwmon/*`).
+   - Uncomment the `/proc` and `/sys` read-only mounts in `deploy/docker-compose.yml` if you want host CPU/RAM/temperature metrics inside the collector container (and point `sources.host.proc_root` / `sys_hwmon_glob` at `/host/proc` and `/host/sys/class/hwmon/*`).
    - For Docker container status, prefer a read-only `docker-socket-proxy` over mounting `/var/run/docker.sock`.
 
    **Optional HTTP Basic Auth:**
-   Place an `.htpasswd` file at `deploy/auth/.htpasswd` readable by nginx UID/GID `101` (`chown :101 deploy/auth/.htpasswd && chmod 0640 deploy/auth/.htpasswd`) and restart `web`. Remove the file to disable Basic Auth; if `.htpasswd` exists but is unreadable, the `web` container fails fast on startup. `/healthz` remains unauthenticated for container healthchecks.
+   Place an `.htpasswd` file at `deploy/auth/.htpasswd` readable by nginx UID/GID `101` (`chown :101 deploy/auth/.htpasswd && chmod 0640 deploy/auth/.htpasswd`) and restart `web`. Remove the file to disable Basic Auth; if `.htpasswd` exists but is empty or unreadable, the `web` container fails fast on startup. `/healthz` remains unauthenticated for container healthchecks.
 
 ### 3. Standalone Collector (Without Docker)
 
@@ -112,7 +112,7 @@ Reads local Linux metrics from procfs and hwmon.
 | --- | --- | --- |
 | `enabled` | `true` | Enable host CPU, load, memory/swap, uptime, and temperature checks. |
 | `proc_root` | `"/proc"` | Procfs path (override to `"/host/proc"` if mounted read-only in Docker). |
-| `sys_hwmon_glob` | `"/sys/class/hwmon/*"` | Glob for Linux hardware temperature sensors. |
+| `sys_hwmon_glob` | `"/sys/class/hwmon/*"` | Glob for Linux hardware temperature sensors (override to `"/host/sys/class/hwmon/*"` if `/sys` is mounted read-only at `/host/sys` in Docker). |
 | `cpu_sample_s` | `0.2` | Delay between two `/proc/stat` samples (`0` disables sleep). |
 | `hostname` | `null` | Optional display name override (`null` uses system hostname). |
 

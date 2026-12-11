@@ -9,7 +9,6 @@ redacts secret-looking keys/values, and writes data.json atomically.
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 import copy
 from datetime import datetime, timezone
 import fnmatch
@@ -19,11 +18,14 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import socket
 import ssl
+import string
 import sys
 import tempfile
+import threading
 import time
 from typing import Any
 import urllib.error
@@ -777,7 +779,7 @@ def _sanitize_display_url(url: str) -> str:
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Redirect policy handler blocking unauthorized schemes, downgrades, and header leaks."""
+    """Redirect policy handler blocking unauthorized schemes, downgrades, cross-host redirects, and header leaks."""
 
     def __init__(
         self,
@@ -785,10 +787,12 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         allow_redirects: bool,
         allowed_schemes: tuple[str, ...],
         block_https_downgrade: bool = True,
+        allowed_host: str | None = None,
     ) -> None:
         self.allow_redirects = allow_redirects
         self.allowed_schemes = tuple(s.lower() for s in allowed_schemes)
         self.block_https_downgrade = block_https_downgrade
+        self.allowed_host = allowed_host.lower() if allowed_host else None
 
     def redirect_request(
         self,
@@ -805,7 +809,8 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
             raise urllib.error.HTTPError(req.full_url, code, f"redirect disabled: {msg}", headers, None)
 
         old_scheme = urllib.parse.urlsplit(req.full_url).scheme.lower()
-        new_scheme = urllib.parse.urlsplit(newurl).scheme.lower()
+        new_parts = urllib.parse.urlsplit(newurl)
+        new_scheme = new_parts.scheme.lower()
         if new_scheme not in self.allowed_schemes:
             if fp is not None:
                 fp.close()
@@ -814,6 +819,11 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
             if fp is not None:
                 fp.close()
             raise urllib.error.URLError("blocked HTTPS to HTTP redirect downgrade")
+
+        if self.allowed_host is not None:
+            new_host = (new_parts.hostname or "").lower()
+            if new_host != self.allowed_host:
+                return None
 
         clean_url = _strip_url_userinfo(newurl)
         new_req = super().redirect_request(req, fp, code, msg, headers, clean_url)
@@ -824,6 +834,57 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
                         del hdr_dict[hdr_key]
         return new_req
 
+    def http_error_302(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+    ) -> Any:
+        if not self.allow_redirects:
+            return None
+        if "location" in headers:
+            newurl = headers["location"]
+        elif "uri" in headers:
+            newurl = headers["uri"]
+        else:
+            return None
+
+        urlparts = urllib.parse.urlparse(newurl)
+        if urlparts.scheme and urlparts.scheme.lower() not in self.allowed_schemes:
+            if fp is not None:
+                fp.close()
+            raise urllib.error.URLError(f"disallowed redirect scheme: {urlparts.scheme.lower()}")
+
+        if not urlparts.path and urlparts.netloc:
+            urlparts = urlparts._replace(path="/")
+        newurl = urllib.parse.urlunparse(urlparts)
+        newurl = urllib.parse.quote(newurl, encoding="iso-8859-1", safe=string.punctuation)
+        newurl = urllib.parse.urljoin(req.full_url, newurl)
+
+        new = self.redirect_request(req, fp, code, msg, headers, newurl)
+        if new is None:
+            return None
+
+        if hasattr(req, "redirect_dict"):
+            visited = new.redirect_dict = req.redirect_dict
+            if visited.get(newurl, 0) >= self.max_repeats or len(visited) >= self.max_redirections:
+                if fp is not None:
+                    fp.close()
+                raise urllib.error.HTTPError(req.full_url, code, self.inf_msg + msg, headers, None)
+        else:
+            visited = new.redirect_dict = req.redirect_dict = {}
+        visited[newurl] = visited.get(newurl, 0) + 1
+
+        # Close body directly instead of stdlib's unbounded fp.read() so redirects cannot bypass size caps.
+        if fp is not None:
+            fp.close()
+
+        return self.parent.open(new, timeout=getattr(req, "timeout", socket._GLOBAL_DEFAULT_TIMEOUT))
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
 
 def _build_http_opener(
     *,
@@ -831,6 +892,7 @@ def _build_http_opener(
     allow_redirects: bool,
     allowed_schemes: tuple[str, ...],
     block_https_downgrade: bool = True,
+    allowed_host: str | None = None,
 ) -> urllib.request.OpenerDirector:
     opener = urllib.request.OpenerDirector()
     opener.add_handler(urllib.request.UnknownHandler())
@@ -843,6 +905,7 @@ def _build_http_opener(
             allow_redirects=allow_redirects,
             allowed_schemes=allowed_schemes,
             block_https_downgrade=block_https_downgrade,
+            allowed_host=allowed_host,
         )
     )
     return opener
@@ -865,7 +928,8 @@ def _http_get_json(
     allowed_schemes: tuple[str, ...] = ("https",),
     allow_redirects: bool = False,
 ) -> Any:
-    scheme = urllib.parse.urlsplit(url).scheme.lower()
+    parsed_url = urllib.parse.urlsplit(url)
+    scheme = parsed_url.scheme.lower()
     if scheme not in allowed_schemes:
         raise ValueError(f"disallowed URL scheme: {scheme or 'none'}")
     req = urllib.request.Request(
@@ -879,6 +943,7 @@ def _http_get_json(
         allow_redirects=allow_redirects,
         allowed_schemes=allowed_schemes,
         block_https_downgrade=True,
+        allowed_host=(parsed_url.hostname or "").lower() or None if not tls_verify else None,
     )
     with opener.open(req, timeout=max(0.2, float(timeout_s))) as resp:
         raw = _read_bounded(resp, MAX_RESPONSE_BYTES)
@@ -1107,6 +1172,10 @@ def collect_proxmox(
     base_url = str(cfg.get("url") or "").strip().rstrip("/")
     if not base_url:
         errors.append("proxmox: missing url")
+        return {"nodes": [], "guests": [], "storage": []}
+    parsed_pve = urllib.parse.urlsplit(base_url)
+    if parsed_pve.username or parsed_pve.password:
+        errors.append("proxmox: disallowed userinfo in url")
         return {"nodes": [], "guests": [], "storage": []}
 
     token = _resolve_proxmox_token(cfg, env if env is not None else dict(os.environ), known_secrets, errors)
@@ -1367,7 +1436,7 @@ def _check_single_service(
         method = "GET"
 
     parsed = urllib.parse.urlsplit(raw_url)
-    if parsed.scheme.lower() not in ("http", "https"):
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
         return {"name": name, "url": display_url, "scope": scope, "ok": False, "code": None, "ms": 0}
 
     timeout = float(target.get("timeout_s") or default_timeout)
@@ -1396,6 +1465,7 @@ def _check_single_service(
         allow_redirects=allow_redirects,
         allowed_schemes=("http", "https"),
         block_https_downgrade=True,
+        allowed_host=(parsed.hostname or "").lower(),
     )
     code: int | None = None
     ok = False
@@ -1408,11 +1478,23 @@ def _check_single_service(
     except urllib.error.HTTPError as exc:
         code = int(exc.code)
         ok = (code in expected_set) if expected_set is not None else (200 <= code < 400)
+        exc.close()
     except (urllib.error.URLError, ssl.SSLError, TimeoutError, OSError, ValueError):
         code = None
         ok = False
     ms = int((time.monotonic() - t0) * 1000)
     return {"name": name, "url": display_url, "scope": scope, "ok": ok, "code": code, "ms": ms}
+
+
+def _failed_service_result(target: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": str(target.get("name") or target.get("url") or "service"),
+        "url": _sanitize_display_url(str(target.get("url") or "")),
+        "scope": str(target.get("scope") or "lan"),
+        "ok": False,
+        "code": None,
+        "ms": 0,
+    }
 
 
 def collect_services(
@@ -1422,7 +1504,7 @@ def collect_services(
     deadline: float | None = None,
     checker: Any = None,
 ) -> list[dict[str, Any]]:
-    """Run bounded HTTP(S) checks against configured service targets."""
+    """Run bounded HTTP(S) checks against configured service targets using daemon workers."""
     targets = [t for t in (cfg.get("targets") or []) if isinstance(t, dict) and t.get("url")]
     if not targets:
         return []
@@ -1431,45 +1513,50 @@ def collect_services(
     default_verify = bool(cfg.get("tls_verify", True))
     default_ca = str(cfg["ca_path"]) if cfg.get("ca_path") else None
 
-    if checker is not None:
-        return [checker(t) for t in targets]
-
     workers = max(1, min(int(max_workers), len(targets)))
-    results: list[dict[str, Any]] = []
-    pool = ThreadPoolExecutor(max_workers=workers)
-    futures = [
-        (t, pool.submit(_check_single_service, t, default_timeout, default_verify, default_ca, deadline))
-        for t in targets
-    ]
-    timed_out = False
-    try:
-        for t, fut in futures:
-            rem = (deadline - time.monotonic()) if deadline is not None else (default_timeout + 2.0)
-            wait_s = max(0.05, rem)
+    work_q: queue.Queue[tuple[int, dict[str, Any]]] = queue.Queue()
+    for idx, t in enumerate(targets):
+        work_q.put((idx, t))
+    done_q: queue.Queue[tuple[int, dict[str, Any]]] = queue.Queue()
+
+    def _worker() -> None:
+        while True:
             try:
-                results.append(fut.result(timeout=wait_s))
-            except FutureTimeoutError:
-                timed_out = True
-                results.append({
-                    "name": str(t.get("name") or t.get("url") or "service"),
-                    "url": _strip_url_userinfo(str(t.get("url") or "")),
-                    "scope": str(t.get("scope") or "lan"),
-                    "ok": False,
-                    "code": None,
-                    "ms": 0,
-                })
+                idx, t = work_q.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                if checker is not None:
+                    res = checker(t)
+                else:
+                    res = _check_single_service(t, default_timeout, default_verify, default_ca, deadline)
             except Exception:
-                results.append({
-                    "name": str(t.get("name") or t.get("url") or "service"),
-                    "url": _strip_url_userinfo(str(t.get("url") or "")),
-                    "scope": str(t.get("scope") or "lan"),
-                    "ok": False,
-                    "code": None,
-                    "ms": 0,
-                })
-    finally:
-        pool.shutdown(wait=not timed_out, cancel_futures=timed_out)
-    return results
+                res = _failed_service_result(t)
+            done_q.put((idx, res))
+
+    for _ in range(workers):
+        threading.Thread(target=_worker, daemon=True).start()
+
+    max_target_timeout = max(float(t.get("timeout_s") or default_timeout) for t in targets)
+    wait_deadline = deadline if deadline is not None else (time.monotonic() + max(default_timeout, max_target_timeout) + 2.0)
+
+    results: list[dict[str, Any] | None] = [None] * len(targets)
+    received = 0
+    while received < len(targets):
+        rem = wait_deadline - time.monotonic()
+        if rem <= 0:
+            break
+        try:
+            idx, res = done_q.get(timeout=rem)
+        except queue.Empty:
+            break
+        results[idx] = res
+        received += 1
+
+    return [
+        res if res is not None else _failed_service_result(targets[idx])
+        for idx, res in enumerate(results)
+    ]
 
 
 def collect_backups(
@@ -1631,17 +1718,23 @@ def collect_extras(
             return collect_fn(context)
 
         try:
-            pool = ThreadPoolExecutor(max_workers=1)
-            timed_out = False
-            try:
-                fut = pool.submit(_load_and_run)
-                res = fut.result(timeout=timeout)
-            except FutureTimeoutError:
-                timed_out = True
+            result_box: dict[str, Any] = {}
+
+            def _run_plugin() -> None:
+                try:
+                    result_box["res"] = _load_and_run()
+                except Exception as exc:
+                    result_box["exc"] = exc
+
+            thread = threading.Thread(target=_run_plugin, daemon=True)
+            thread.start()
+            thread.join(timeout=timeout)
+            if thread.is_alive():
                 errors.append(f"extras/{stem}: timeout")
                 continue
-            finally:
-                pool.shutdown(wait=not timed_out, cancel_futures=timed_out)
+            if "exc" in result_box:
+                raise result_box["exc"]
+            res = result_box.get("res")
 
             if res is not None:
                 out[stem] = res

@@ -550,6 +550,24 @@ class TestSources(unittest.TestCase):
                     self.send_response(302)
                     self.send_header("Location", f"http://127.0.0.1:{trap_port}/secret-trap")
                     self.end_headers()
+                elif self.path.startswith("/to-cross-host"):
+                    self.send_response(302)
+                    self.send_header("Location", f"http://localhost:{trap_port}/secret-trap")
+                    self.end_headers()
+                elif self.path.startswith("/same-host-huge-redir"):
+                    payload = b"x" * (mod.MAX_RESPONSE_BYTES + 1024)
+                    self.send_response(302)
+                    self.send_header("Location", "/final-ok")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    try:
+                        self.wfile.write(payload)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                elif self.path == "/final-ok":
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"ok")
                 elif self.path.startswith("/to-ftp"):
                     self.send_response(302)
                     self.send_header("Location", "ftp://127.0.0.1/file")
@@ -619,6 +637,49 @@ class TestSources(unittest.TestCase):
             self.assertIsNotNone(safe_redir_req)
             self.assertNotIn("Authorization", safe_redir_req.headers)
             self.assertNotIn("Cookie", safe_redir_req.headers)
+
+            # 5. collect_services keeps redirects on same host, never carries tls_verify:false cross-host,
+            #    and does not allow huge redirect bodies to bypass the response cap.
+            svc_cross = mod.collect_services({
+                "timeout_s": 2,
+                "targets": [
+                    {
+                        "name": "cross-default",
+                        "url": f"http://127.0.0.1:{redir_port}/to-cross-host",
+                        "tls_verify": False,
+                    },
+                    {
+                        "name": "cross-expect-200",
+                        "url": f"http://127.0.0.1:{redir_port}/to-cross-host",
+                        "expected_status": [200],
+                    },
+                    {
+                        "name": "same-huge-redir",
+                        "url": f"http://127.0.0.1:{redir_port}/same-host-huge-redir",
+                        "expected_status": [200],
+                    },
+                ],
+            })
+            by_name = {r["name"]: r for r in svc_cross}
+            self.assertEqual(trap_hits, [])
+            self.assertTrue(by_name["cross-default"]["ok"])
+            self.assertEqual(by_name["cross-default"]["code"], 302)
+            self.assertFalse(by_name["cross-expect-200"]["ok"])
+            self.assertEqual(by_name["cross-expect-200"]["code"], 302)
+            self.assertTrue(by_name["same-huge-redir"]["ok"])
+            self.assertEqual(by_name["same-huge-redir"]["code"], 200)
+
+            same_host_handler = mod._SafeRedirectHandler(
+                allow_redirects=True,
+                allowed_schemes=("http", "https"),
+                block_https_downgrade=True,
+                allowed_host="pve1.example.lan",
+            )
+            self.assertIsNone(
+                same_host_handler.redirect_request(
+                    https_req, None, 302, "Found", {}, "https://other.example.lan/end"
+                )
+            )
         finally:
             redir_srv.shutdown()
             redir_srv.server_close()
@@ -633,6 +694,152 @@ class TestSources(unittest.TestCase):
         )
         self.assertEqual(ctrs, [])
         self.assertTrue(any("disallowed userinfo" in e for e in errs))
+
+    def test_proxmox_rejects_userinfo_in_url(self) -> None:
+        errs: list[str] = []
+        called = False
+
+        def fail_if_called(*args, **kwargs):
+            nonlocal called
+            called = True
+            raise AssertionError("http_get_json should not be called")
+
+        res = mod.collect_proxmox(
+            {"url": "https://user:pw@pve1.example.lan:8006", "token_env": "PVE_API_TOKEN"},
+            errs,
+            [],
+            env={"PVE_API_TOKEN": "hub@pve!col=secret"},
+            http_get_json=fail_if_called,
+        )
+        self.assertFalse(called)
+        self.assertEqual(res, {"nodes": [], "guests": [], "storage": []})
+        self.assertTrue(any("disallowed userinfo" in e for e in errs))
+
+    def test_services_timeout_and_exception_fallbacks_sanitize_url(self) -> None:
+        def boom_or_hang(target):
+            if target["name"] == "boom":
+                raise RuntimeError("boom")
+            time.sleep(1.0)
+            return {"name": target["name"], "url": "unexpected", "ok": True, "code": 200, "ms": 1}
+
+        res = mod.collect_services(
+            {
+                "timeout_s": 0.2,
+                "targets": [
+                    {"name": "boom", "url": "https://user:pw@app.example.lan/hook?v=1&token=sec123&key=k1"},
+                    {"name": "hang", "url": "https://user:pw@app.example.lan/slow?v=2&auth=sec456&sig=s1"},
+                ],
+            },
+            deadline=time.monotonic() + 0.15,
+            checker=boom_or_hang,
+        )
+        by_name = {r["name"]: r for r in res}
+        self.assertFalse(by_name["boom"]["ok"])
+        self.assertEqual(by_name["boom"]["url"], "https://app.example.lan/hook?v=1")
+        self.assertFalse(by_name["hang"]["ok"])
+        self.assertEqual(by_name["hang"]["url"], "https://app.example.lan/slow?v=2")
+
+    def test_host_hwmon_relative_symlink_under_sys_mount(self) -> None:
+        if not hasattr(os, "symlink"):
+            self.skipTest("symlinks unsupported")
+        with tempfile.TemporaryDirectory() as td:
+            sys_root = Path(td) / "host" / "sys"
+            proc_root = Path(td) / "host" / "proc"
+            dev_hwmon = sys_root / "devices" / "platform" / "coretemp.0" / "hwmon" / "hwmon0"
+            class_hwmon = sys_root / "class" / "hwmon"
+            dev_hwmon.mkdir(parents=True)
+            class_hwmon.mkdir(parents=True)
+            proc_root.mkdir(parents=True)
+            (proc_root / "uptime").write_text("100.0 50.0\n", encoding="utf-8")
+            (proc_root / "loadavg").write_text("0.10 0.10 0.10 1/50 100\n", encoding="utf-8")
+            (proc_root / "meminfo").write_text("MemTotal: 1000 kB\nMemAvailable: 500 kB\n", encoding="utf-8")
+            (proc_root / "stat").write_text("cpu 100 0 0 900\n", encoding="utf-8")
+            (dev_hwmon / "name").write_text("coretemp\n", encoding="utf-8")
+            (dev_hwmon / "temp1_input").write_text("51200\n", encoding="utf-8")
+            os.symlink("../../devices/platform/coretemp.0/hwmon/hwmon0", class_hwmon / "hwmon0")
+
+            errs: list[str] = []
+            host = mod.collect_host(
+                {
+                    "proc_root": str(proc_root),
+                    "sys_hwmon_glob": str(class_hwmon / "*"),
+                    "cpu_sample_s": 0.0,
+                },
+                errs,
+            )
+            self.assertEqual(errs, [])
+            self.assertEqual(host["temp_c"], 51.2)
+
+    def test_hung_service_and_extras_do_not_stall_process_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            extras_dir = Path(td) / "extras"
+            extras_dir.mkdir()
+            (extras_dir / "hung.py").write_text(
+                "import time\ndef collect(context):\n    time.sleep(30)\n    return {'ok': True}\n",
+                encoding="utf-8",
+            )
+
+            svc_script = (
+                "import json, sys, time\n"
+                f"sys.path.insert(0, {str(COLLECTOR_DIR)!r})\n"
+                "import homelab_hub_collect as mod\n"
+                "def sleeping_check(t):\n"
+                "    time.sleep(30)\n"
+                "    return {'name': t['name'], 'url': t['url'], 'scope': 'lan', 'ok': True, 'code': 200, 'ms': 0}\n"
+                "cfg = {\n"
+                "    'collector': {'timeout_s': 1.0, 'http_timeout_s': 0.2, 'max_workers': 2},\n"
+                "    'sources': {\n"
+                "        'host': {'enabled': False},\n"
+                "        'proxmox': {'enabled': False},\n"
+                "        'docker': {'enabled': False},\n"
+                "        'backups': {'enabled': False},\n"
+                "        'services': {'enabled': True, 'targets': [{'name': 'hung-svc', 'url': 'https://svc.example.lan/health?token=abc'}]},\n"
+                "    },\n"
+                "    'extras': {'enabled': False},\n"
+                "}\n"
+                "print(json.dumps(mod.build_data(cfg, service_checker=sleeping_check)))\n"
+            )
+            t0 = time.monotonic()
+            svc_proc = subprocess.run(
+                [sys.executable, "-c", svc_script],
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+                check=True,
+            )
+            self.assertLess(time.monotonic() - t0, 3.5)
+            svc_payload = json.loads(svc_proc.stdout)
+            self.assertFalse(svc_payload["services"]["urls"][0]["ok"])
+            self.assertEqual(svc_payload["services"]["urls"][0]["url"], "https://svc.example.lan/health")
+
+            extras_script = (
+                "import json, sys\n"
+                f"sys.path.insert(0, {str(COLLECTOR_DIR)!r})\n"
+                "import homelab_hub_collect as mod\n"
+                "cfg = {\n"
+                "    'collector': {'timeout_s': 1.0, 'http_timeout_s': 0.2, 'max_workers': 2},\n"
+                "    'sources': {\n"
+                "        'host': {'enabled': False},\n"
+                "        'proxmox': {'enabled': False},\n"
+                "        'docker': {'enabled': False},\n"
+                "        'backups': {'enabled': False},\n"
+                "        'services': {'enabled': False, 'targets': []},\n"
+                "    },\n"
+                f"    'extras': {{'enabled': True, 'dir': {str(extras_dir)!r}, 'timeout_s': 0.2}},\n"
+                "}\n"
+                "print(json.dumps(mod.build_data(cfg)))\n"
+            )
+            t1 = time.monotonic()
+            extras_proc = subprocess.run(
+                [sys.executable, "-c", extras_script],
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+                check=True,
+            )
+            self.assertLess(time.monotonic() - t1, 3.5)
+            extras_payload = json.loads(extras_proc.stdout)
+            self.assertTrue(any("extras/hung: timeout" in e for e in extras_payload["collector"]["errors"]))
 
     def test_backups_skips_symlinks(self) -> None:
         if not hasattr(os, "symlink"):

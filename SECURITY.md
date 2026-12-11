@@ -21,7 +21,7 @@ Homelab Hub is designed to be **read-only**, **localhost-first**, and **safe by 
 - **Read-only HTTP:** `deploy/nginx.conf` rejects all methods other than `GET` and `HEAD` (`405`), blocks dotfiles, and sets `Cache-Control: no-store` on `/data.json`.
 - **Strict Content Security Policy & headers:** Zero external CDNs, fonts, or scripts. `deploy/nginx.conf` enforces `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'`, plus `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`. `web/index.html` uses the same `<meta>` CSP with `ipc: http://ipc.localhost https://ipc.localhost` added in `connect-src` for the shared Tauri desktop WebView (since Tauri v2 appends rather than replaces `<meta>` CSP tags). The frontend avoids `innerHTML` and inline scripts.
 - **Hardened containers:** Collector runs as UID/GID `10001:10001` and nginx runs unprivileged as `101:101`, both with `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, and CPU/memory/PID limits, with `web` isolated on its own bridge network (`web_net`, separate from `collector`'s `hub_net`).
-- **Optional HTTP Basic Auth:** Placing a `chmod 0640` (group `101`) `.htpasswd` file at `deploy/auth/.htpasswd` enables Basic Auth on all routes except `/healthz`; if `.htpasswd` exists but is unreadable, container startup fails fast.
+- **Optional HTTP Basic Auth:** Placing a `chmod 0640` (group `101`) `.htpasswd` file at `deploy/auth/.htpasswd` enables Basic Auth on all routes except `/healthz`; if `.htpasswd` exists but is empty or unreadable, container startup fails fast.
 
 ### Desktop App (`desktop/`)
 

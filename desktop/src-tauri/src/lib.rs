@@ -163,7 +163,7 @@ async fn test_connection(
 pub fn is_allowed_webview_url(url: &Url) -> bool {
     match url.scheme() {
         "tauri" => true,
-        "http" | "https" => url.host_str() == Some("tauri.localhost"),
+        "http" | "https" => url.host_str() == Some("tauri.localhost") && url.port().is_none(),
         _ => false,
     }
 }
@@ -299,6 +299,8 @@ mod tests {
         assert!(is_allowed_webview_url(&Url::parse("tauri://localhost/index.html").unwrap()));
         assert!(is_allowed_webview_url(&Url::parse("http://tauri.localhost/#/services").unwrap()));
         assert!(is_allowed_webview_url(&Url::parse("https://tauri.localhost/index.html").unwrap()));
+        assert!(!is_allowed_webview_url(&Url::parse("http://tauri.localhost:8080/").unwrap()));
+        assert!(!is_allowed_webview_url(&Url::parse("https://tauri.localhost:8443/").unwrap()));
         assert!(!is_allowed_webview_url(&Url::parse("https://example.com").unwrap()));
         assert!(!is_allowed_webview_url(&Url::parse("http://127.0.0.1:8080/").unwrap()));
         assert!(!is_allowed_webview_url(&Url::parse("file:///etc/passwd").unwrap()));
