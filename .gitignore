@@ -1,0 +1,23 @@
+# Local private configuration and credentials (keep out of git)
+config.yaml
+collector/config.yaml
+data.json
+*.token
+htpasswd
+.htpasswd
+*.htpasswd
+deploy/auth/.htpasswd
+.env
+deploy/.env
+BUILD-NOTES.md
+
+# Python / test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Tauri / Rust build outputs
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+!demo/data.json
+VERIFY-NOTES.md

@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "fake values used by tests"
+paths = ['''collector/tests/test_redaction\.py''']
+regexes = ['''viewer:secret''']

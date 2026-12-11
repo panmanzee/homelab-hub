@@ -1,0 +1,314 @@
+{
+  "generated_at": "2026-12-10T12:00:00Z",
+  "ui": {
+    "title": "Homelab Hub",
+    "refresh_s": 60,
+    "stale_after_s": 900,
+    "colors": {
+      "accent": "#e2728f",
+      "good": "#7fd6a8",
+      "warn": "#f0c36b",
+      "bad": "#f2879a"
+    },
+    "pages": [
+      "overview",
+      "services",
+      "storage",
+      "backups",
+      "skills",
+      "jobs",
+      "ci",
+      "log"
+    ],
+    "sources": {
+      "host": true,
+      "proxmox": true,
+      "docker": true,
+      "services": true,
+      "storage": true,
+      "backups": true,
+      "extras": true,
+      "skills": true,
+      "jobs": true,
+      "ci": true
+    }
+  },
+  "collector": {
+    "seconds": 0.84,
+    "errors": []
+  },
+  "host": {
+    "hostname": "pve1",
+    "uptime_s": 1483200,
+    "load": [0.42, 0.38, 0.31],
+    "cpu_pct": 18.4,
+    "cpu_count": 8,
+    "mem": {
+      "total": 34359738368,
+      "used": 14173392076,
+      "available": 20186346292
+    },
+    "swap": {
+      "total": 4294967296,
+      "used": 134217728
+    },
+    "temp_c": 44.5,
+    "guests": [
+      { "vmid": 101, "name": "web-app", "status": "running", "type": "lxc", "node": "pve1" },
+      { "vmid": 102, "name": "reverse-proxy", "status": "running", "type": "lxc", "node": "pve1" },
+      { "vmid": 201, "name": "files-vm", "status": "running", "type": "qemu", "node": "pve1" },
+      { "vmid": 202, "name": "sandbox-vm", "status": "stopped", "type": "qemu", "node": "pve1" }
+    ]
+  },
+  "proxmox": {
+    "nodes": [
+      {
+        "node": "pve1",
+        "status": "online",
+        "cpu_pct": 18.4,
+        "cpu_count": 8,
+        "mem": {
+          "total": 34359738368,
+          "used": 14173392076,
+          "available": 20186346292
+        },
+        "uptime_s": 1483200
+      }
+    ]
+  },
+  "storage": {
+    "disks": [
+      {
+        "name": "nvme0n1",
+        "model": "Demo NVMe 1TB",
+        "size": 1000204886016,
+        "rota": false,
+        "parts": [
+          { "name": "nvme0n1p1", "fstype": "vfat", "mount": "/boot/efi", "size": 536870912 },
+          { "name": "nvme0n1p2", "fstype": "LVM2_member", "mount": null, "size": 999666966528 }
+        ]
+      },
+      {
+        "name": "sda",
+        "model": "Demo SATA 4TB",
+        "size": 4000787030016,
+        "rota": true,
+        "parts": [
+          { "name": "sda1", "fstype": "ext4", "mount": "/mnt/backups", "size": 4000785981440 }
+        ]
+      }
+    ],
+    "pvesm": [
+      {
+        "name": "local",
+        "type": "dir",
+        "status": "active",
+        "total": 100860518400,
+        "used": 28454158336,
+        "avail": 72406360064,
+        "pct": 28.2,
+        "node": "pve1"
+      },
+      {
+        "name": "local-lvm",
+        "type": "lvmthin",
+        "status": "active",
+        "total": 858993459200,
+        "used": 312458870784,
+        "avail": 546534588416,
+        "pct": 36.4,
+        "node": "pve1"
+      },
+      {
+        "name": "nas-backups",
+        "type": "dir",
+        "status": "active",
+        "total": 4000785981440,
+        "used": 1640322252800,
+        "avail": 2360463728640,
+        "pct": 41.0,
+        "node": "pve1"
+      }
+    ],
+    "lvs": [
+      { "vg": "pve", "lv": "vm-101-disk-0", "vmid": 101, "size": 34359738368, "data_pct": 42.5, "pool": "data" },
+      { "vg": "pve", "lv": "vm-102-disk-0", "vmid": 102, "size": 17179869184, "data_pct": 24.0, "pool": "data" },
+      { "vg": "pve", "lv": "vm-201-disk-0", "vmid": 201, "size": 137438953472, "data_pct": 61.2, "pool": "data" }
+    ]
+  },
+  "services": {
+    "containers": [
+      {
+        "ct": "pve1-docker",
+        "name": "reverse-proxy",
+        "image": "caddy:2-alpine",
+        "state": "running",
+        "status": "Up 9 days (healthy)",
+        "health": "healthy"
+      },
+      {
+        "ct": "pve1-docker",
+        "name": "metrics-ui",
+        "image": "prom/prometheus:v2.54.0",
+        "state": "running",
+        "status": "Up 9 days (healthy)",
+        "health": "healthy"
+      },
+      {
+        "ct": "app-host",
+        "name": "web-app",
+        "image": "ghcr.io/example/web-app:1.4.2",
+        "state": "running",
+        "status": "Up 4 days (healthy)",
+        "health": "healthy"
+      },
+      {
+        "ct": "app-host",
+        "name": "web-db",
+        "image": "postgres:16-alpine",
+        "state": "running",
+        "status": "Up 4 days (healthy)",
+        "health": "healthy"
+      },
+      {
+        "ct": "app-host",
+        "name": "worker",
+        "image": "ghcr.io/example/worker:1.4.2",
+        "state": "exited",
+        "status": "Exited (1) 12 minutes ago",
+        "health": null
+      }
+    ],
+    "urls": [
+      {
+        "name": "Proxmox VE",
+        "url": "https://pve1.example.lan:8006",
+        "scope": "lan",
+        "ok": true,
+        "code": 200,
+        "ms": 18
+      },
+      {
+        "name": "web-app",
+        "url": "https://web-app.example.lan/health",
+        "scope": "lan",
+        "ok": true,
+        "code": 200,
+        "ms": 24
+      },
+      {
+        "name": "metrics-ui",
+        "url": "http://192.0.2.30:8080/",
+        "scope": "lan",
+        "ok": true,
+        "code": 200,
+        "ms": 11
+      },
+      {
+        "name": "docs-site",
+        "url": "https://docs.example.lan/",
+        "scope": "public",
+        "ok": false,
+        "code": 503,
+        "ms": 142
+      }
+    ]
+  },
+  "backups": {
+    "items": [
+      {
+        "name": "web-app nightly",
+        "newest": "web-app-2026-12-10.tar.gz",
+        "newest_at": "2026-12-10T03:00:00Z",
+        "age_h": 9.0,
+        "size": 482344960,
+        "offsite": true,
+        "offsite_at": "2026-12-10T03:30:00Z",
+        "ok": true
+      },
+      {
+        "name": "files-vm snapshots",
+        "newest": "vzdump-qemu-201-2026_12_09.vma.zst",
+        "newest_at": "2026-12-09T02:30:00Z",
+        "age_h": 33.5,
+        "size": 8589934592,
+        "offsite": false,
+        "offsite_at": null,
+        "ok": false
+      }
+    ],
+    "restic": {
+      "configured": true,
+      "ok": true,
+      "last_run": "2026-12-10T03:15:00Z",
+      "last_ok": "2026-12-10T03:15:00Z",
+      "result": "OK"
+    }
+  },
+  "links": [
+    { "name": "Proxmox", "url": "https://pve1.example.lan:8006" },
+    { "name": "Web App", "url": "https://web-app.example.lan" },
+    { "name": "Metrics UI", "url": "http://192.0.2.30:8080" },
+    { "name": "Files", "url": "https://files.example.lan" }
+  ],
+  "skills": [
+    { "name": "disk-smart", "category": "storage", "description": "Read SMART wear and temperature summary for local disks" },
+    { "name": "tls-expiry", "category": "network", "description": "Check local TLS certificate expiration dates" },
+    { "name": "compose-drift", "category": "containers", "description": "Compare running container tags against compose files" }
+  ],
+  "cron": [
+    {
+      "name": "nightly-backup",
+      "schedule": "0 3 * * *",
+      "enabled": true,
+      "state": "idle",
+      "last_run_at": "2026-12-10T03:00:00Z",
+      "last_status": "ok",
+      "failure_streak": 0
+    },
+    {
+      "name": "tls-renew-check",
+      "schedule": "0 */6 * * *",
+      "enabled": true,
+      "state": "idle",
+      "last_run_at": "2026-12-10T06:00:00Z",
+      "last_status": "ok",
+      "failure_streak": 0
+    },
+    {
+      "name": "weekly-prune",
+      "schedule": "0 4 * * 0",
+      "enabled": false,
+      "state": "paused",
+      "last_run_at": "2026-12-06T04:00:00Z",
+      "last_status": "ok",
+      "failure_streak": 0
+    }
+  ],
+  "github": {
+    "fetched_at": "2026-12-10T11:58:00Z",
+    "repos": [
+      {
+        "repo": "web-app",
+        "url": "https://example.lan/git/web-app",
+        "workflow": "CI",
+        "status": "completed",
+        "conclusion": "success",
+        "branch": "main",
+        "updated_at": "2026-12-10T10:15:00Z",
+        "run_url": "https://example.lan/git/web-app/actions/1"
+      },
+      {
+        "repo": "homelab-hub",
+        "url": "https://example.lan/git/homelab-hub",
+        "workflow": "Tests",
+        "status": "completed",
+        "conclusion": "success",
+        "branch": "main",
+        "updated_at": "2026-12-10T09:40:00Z",
+        "run_url": "https://example.lan/git/homelab-hub/actions/4"
+      }
+    ]
+  },
+  "extras": {}
+}

@@ -1,0 +1,153 @@
+# Homelab Hub Collector Configuration Example
+# ---------------------------------------------------------------------------
+# Copy this file to `config.yaml` and adjust for your homelab.
+# Keep `config.yaml` out of git if it contains private hostnames or paths.
+# Never store API tokens or passwords directly in this file — use env vars
+# or chmod-0600 token files instead.
+
+collector:
+  # Output JSON path read by the web UI / desktop app. Written atomically.
+  output: "./data.json"
+  # Overall collector runtime budget in seconds (bounded runtime).
+  timeout_s: 25
+  # Default per-request HTTP timeout in seconds.
+  http_timeout_s: 5
+  # Maximum concurrent threads for HTTP service checks.
+  max_workers: 8
+
+sources:
+  # Local Linux host metrics read from /proc and /sys/class/hwmon.
+  host:
+    enabled: true
+    # Root path for procfs (override only for testing or container mounts).
+    proc_root: "/proc"
+    # Glob path for hardware temperature sensors.
+    sys_hwmon_glob: "/sys/class/hwmon/*"
+    # Seconds between two /proc/stat CPU samples (0 disables sleep).
+    cpu_sample_s: 0.2
+    # Optional display hostname override (null = system hostname).
+    hostname: null
+
+  # Proxmox VE read-only HTTPS API source.
+  # Recommended least-privilege role: PVEAuditor (read-only).
+  # Example PVE setup:
+  #   pveum user add hub@pve
+  #   pveum aclmod / -user hub@pve -role PVEAuditor
+  #   pveum user token add hub@pve collector --privsep 0
+  proxmox:
+    # Disabled by default; set enabled: true after configuring url and token.
+    enabled: false
+    # Base HTTPS URL of your Proxmox node or cluster endpoint.
+    url: "https://pve1.example.lan:8006"
+    # Specific node names to query; leave empty [] to auto-discover via /nodes.
+    nodes:
+      - "pve1"
+    # Name of environment variable containing `user@realm!tokenid=secret-uuid`.
+    token_env: "PVE_API_TOKEN"
+    # Optional path to a file containing the API token (used if env var is unset).
+    token_file: null
+    # Verify TLS certificates (keep true in production!).
+    tls_verify: true
+    # Optional path to your Proxmox/homelab CA certificate PEM file.
+    ca_path: null
+    # Per-request timeout in seconds for Proxmox API calls.
+    timeout_s: 5
+    # Which Proxmox resources to include.
+    include_lxc: true
+    include_qemu: true
+    include_storage: true
+
+  # Docker container status via read-only GET /containers/json?all=1.
+  # Supports local Unix sockets or read-only socket-proxy HTTP(S) URLs.
+  docker:
+    # Disabled by default; set enabled: true and list one or more targets.
+    enabled: false
+    timeout_s: 5
+    tls_verify: true
+    ca_path: null
+    targets:
+      # Example 1: local Unix socket
+      - name: "pve1-docker"
+        url: "unix:///var/run/docker.sock"
+      # Example 2: read-only docker-socket-proxy over HTTP/HTTPS
+      - name: "app-host"
+        url: "http://192.0.2.20:2375"
+        timeout_s: 4
+
+  # HTTP(S) health checks for homelab services.
+  services:
+    enabled: true
+    timeout_s: 5
+    tls_verify: true
+    ca_path: null
+    targets:
+      - name: "web-app"
+        url: "https://web-app.example.lan/health"
+        scope: "lan"
+        method: "GET"
+        # Optional list of acceptable HTTP status codes (default: 200..399).
+        expected_status: [200]
+      - name: "metrics-ui"
+        url: "http://192.0.2.30:8080/"
+        scope: "lan"
+        method: "HEAD"
+        timeout_s: 3
+
+  # Backup freshness checks (newest file age in each configured directory).
+  backups:
+    enabled: true
+    # Default threshold (hours) before a backup is marked unhealthy.
+    max_age_hours: 30
+    dirs:
+      - name: "web-app nightly"
+        path: "/var/backups/web-app"
+        pattern: "*.tar.gz"
+        include_dirs: false
+        max_age_hours: 30
+
+# Optional extras plugin directory (strictly OFF by default).
+# When enabled, *.py files (excluding _*.py) exposing `collect(context) -> dict`
+# are loaded and their output is passed through the secret redactor.
+extras:
+  enabled: false
+  dir: "./extras"
+  timeout_s: 5
+  # Optional allowlist of plugin module stems (empty [] = all *.py in dir).
+  allow: []
+  # Per-plugin configuration passed in context["config"].
+  config: {}
+
+# Optional quick links displayed on the Overview page.
+links:
+  - name: "Proxmox"
+    url: "https://pve1.example.lan:8006"
+  - name: "Web App"
+    url: "https://web-app.example.lan"
+
+# Web UI customization (written into data.json['ui']).
+ui:
+  # Dashboard title shown in the top bar and browser tab.
+  title: "Homelab Hub"
+  # Auto-refresh interval in seconds (clamped to 5..3600).
+  refresh_s: 60
+  # Seconds before showing the "data is stale" chip.
+  stale_after_s: 900
+  # Accent and status colors (hex #RGB or #RRGGBB).
+  colors:
+    accent: "#e2728f"
+    good: "#7fd6a8"
+    warn: "#f0c36b"
+    bad: "#f2879a"
+  # Ordered list of pages to show. Pages whose source is disabled are hidden.
+  # Available: overview, services, storage, backups, skills, jobs, ci, log
+  pages:
+    - "overview"
+    - "services"
+    - "storage"
+    - "backups"
+    - "skills"
+    - "jobs"
+    - "ci"
+    - "log"
+  # Optional page IDs to force-hide even when their source is enabled.
+  hidden_pages: []

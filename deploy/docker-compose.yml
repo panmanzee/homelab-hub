@@ -1,0 +1,89 @@
+# Homelab Hub Compose stack
+#
+# Quick start:
+#   docker compose -f deploy/docker-compose.yml up -d --build
+#
+# Optional overrides (set in environment or deploy/.env):
+#   HUB_BIND_ADDR=127.0.0.1    # Default: localhost only (set to Tailscale/LAN IP explicitly)
+#   HUB_PORT=8080              # Default: 8080
+#   HUB_CONFIG=../collector/config.yaml
+#   COLLECT_INTERVAL_S=60
+#
+# Optional HTTP Basic Auth:
+#   Place a group-readable htpasswd file at deploy/auth/.htpasswd
+#   (chown :101 deploy/auth/.htpasswd && chmod 0640 deploy/auth/.htpasswd) and
+#   restart the web service. Remove it to disable basic auth.
+
+services:
+  collector:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.collector
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    environment:
+      HOMELAB_HUB_CONFIG: /config/config.yaml
+      HUB_OUTPUT: /data/data.json
+      COLLECT_INTERVAL_S: "${COLLECT_INTERVAL_S:-60}"
+      # Pass PVE_API_TOKEN via environment or mount a token_file below:
+      # PVE_API_TOKEN: "${PVE_API_TOKEN:-}"
+    volumes:
+      - "${HUB_CONFIG:-../collector/config.example.yaml}:/config/config.yaml:ro"
+      - hub_data:/data:rw
+      # Optional host metrics mounts (set proc_root/sys_hwmon_glob in config.yaml):
+      # - /proc:/host/proc:ro
+      # - /sys/class/hwmon:/host/sys/class/hwmon:ro
+      # Optional Docker status (prefer a read-only docker-socket-proxy over docker.sock):
+      # - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Optional Proxmox API token file (readable by UID 10001):
+      # - ./pve-token:/run/secrets/pve_token:ro
+    networks:
+      - hub_net
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    cpus: 0.25
+    pids_limit: 32
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+      - /var/cache/nginx:rw,noexec,nosuid,nodev,size=16m
+      - /var/run:rw,noexec,nosuid,nodev,size=4m
+    ports:
+      - "${HUB_BIND_ADDR:-127.0.0.1}:${HUB_PORT:-8080}:8080"
+    volumes:
+      - ../web:/srv/web:ro
+      - ../demo:/srv/demo:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./auth:/etc/nginx/auth:ro
+      - hub_data:/data:ro
+    depends_on:
+      - collector
+    networks:
+      - web_net
+
+volumes:
+  hub_data: {}
+
+networks:
+  hub_net:
+    driver: bridge
+  web_net:
+    driver: bridge

@@ -1,0 +1,278 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    name: Collector tests & config check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pytest
+        run: python -m pip install --no-cache-dir pytest
+
+      - name: Run pytest
+        run: pytest -v collector/tests
+
+      - name: Validate example config
+        run: python3 collector/homelab_hub_collect.py --config collector/config.example.yaml --check-config
+
+  secret-scan:
+    name: Secret & private-IP scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Run gitleaks secret scan
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Scan tracked files and full git history for private IPs, tailnet names, keys, and binaries
+        run: |
+          python3 - <<'EOF'
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          patterns = [
+              ("RFC1918 10/8", re.compile(r"(?<![0-9.])10\.(?:\d{1,3}\.){2}\d{1,3}(?![0-9])")),
+              ("RFC1918 192.168/16", re.compile(r"(?<![0-9.])192" + r"\.168\.\d{1,3}\.\d{1,3}(?![0-9])")),
+              ("RFC1918 172.16/12", re.compile(r"(?<![0-9.])172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}(?![0-9])")),
+              ("CGNAT 100.64/10", re.compile(r"(?<![0-9.])100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?![0-9])")),
+              ("Tailnet DNS", re.compile(r"\bts" + r"\.net\b", re.IGNORECASE)),
+              ("Private key block", re.compile(r"-----BEGIN (?:[A-Z ]*PRIVATE" + r" KEY|PGP (?:PRIVATE|SECRET) KEY BLOCK)-----(?:\\n|\s)+[A-Za-z0-9+/=]{20,}")),
+          ]
+          ALLOWED_BIN_EXTS = {".png", ".ico", ".jpg", ".jpeg", ".gif", ".webp"}
+
+          files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          failures = []
+          for rel in files:
+              path = pathlib.Path(rel)
+              if not path.is_file():
+                  continue
+              raw = path.read_bytes()
+              try:
+                  text = raw.decode("utf-8")
+              except UnicodeDecodeError:
+                  if path.suffix.lower() not in ALLOWED_BIN_EXTS:
+                      failures.append(f"{rel}: unexpected non-UTF-8 binary file")
+                  text = raw.decode("latin-1")
+              for lineno, line in enumerate(text.splitlines(), 1):
+                  for label, pat in patterns:
+                      if pat.search(line):
+                          failures.append(f"{rel}:{lineno}: matched {label}")
+
+          history = subprocess.check_output(["git", "log", "-p", "--all"], text=False)
+          hist_text = history.decode("utf-8", errors="replace")
+          for lineno, line in enumerate(hist_text.splitlines(), 1):
+              for label, pat in patterns:
+                  if pat.search(line):
+                      failures.append(f"git-history:{lineno}: matched {label}")
+
+          if failures:
+              print("\n".join(failures), file=sys.stderr)
+              sys.exit(1)
+          print(f"Scanned {len(files)} tracked files and full git history: clean.")
+          EOF
+
+  docker-build:
+    name: Docker build & compose validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build collector image
+        run: docker build -f deploy/Dockerfile.collector -t homelab-hub-collector:ci .
+
+      - name: Build web image
+        run: docker build -f deploy/Dockerfile.web -t homelab-hub-web:ci .
+
+      - name: Validate docker-compose configuration
+        run: docker compose -f deploy/docker-compose.yml config -q
+
+      - name: Smoke-test collector image config validation
+        run: |
+          docker run --rm --entrypoint python3 homelab-hub-collector:ci \
+            /app/homelab_hub_collect.py --check-config
+
+      - name: Smoke-test web nginx auth, headers, and 405 method enforcement
+        run: |
+          set -eu
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"; docker rm -f hub-web-smoke >/dev/null 2>&1 || true' EXIT
+
+          # 1. Unreadable .htpasswd must cause entrypoint to fail fast (exit != 0)
+          printf 'viewer:{PLAIN}secret\n' > "$tmp_dir/.htpasswd"
+          chmod 000 "$tmp_dir/.htpasswd"
+          if docker run --rm -v "$tmp_dir/.htpasswd:/etc/nginx/auth/.htpasswd:ro" \
+            --entrypoint /docker-entrypoint.d/05-optional-auth.sh homelab-hub-web:ci; then
+            echo "Expected unreadable .htpasswd to fail" >&2
+            exit 1
+          fi
+
+          # 2. Readable 0640 :101 .htpasswd enables auth while keeping /healthz open and rejecting POST
+          chmod 0640 "$tmp_dir/.htpasswd"
+          sudo chgrp 101 "$tmp_dir/.htpasswd" || chmod 0644 "$tmp_dir/.htpasswd"
+          printf '{"generated_at":"2026-12-10T12:00:00Z"}\n' > "$tmp_dir/data.json"
+          chmod 0644 "$tmp_dir/data.json"
+
+          docker run -d --name hub-web-smoke -p 127.0.0.1:18080:8080 \
+            -v "$tmp_dir/.htpasswd:/etc/nginx/auth/.htpasswd:ro" \
+            -v "$tmp_dir/data.json:/data/data.json:ro" \
+            homelab-hub-web:ci
+          sleep 2
+
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/healthz)" = "200"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/)" = "401"
+          test "$(curl -s -u viewer:secret -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/)" = "200"
+          test "$(curl -s -u viewer:secret -X POST -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/)" = "405"
+          headers="$(curl -sI -u viewer:secret http://127.0.0.1:18080/data.json)"
+          echo "$headers" | grep -qi 'cache-control: no-store'
+          echo "$headers" | grep -qi 'content-security-policy:'
+
+  html-check:
+    name: HTML, CSP & static asset check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate HTML, CSP, JS safety, demo JSON, and nginx headers
+        run: |
+          python3 - <<'EOF'
+          import html.parser
+          import json
+          import pathlib
+          import re
+          import sys
+
+          VOID_TAGS = {
+              "area", "base", "br", "col", "embed", "hr", "img", "input",
+              "link", "meta", "param", "source", "track", "wbr",
+          }
+
+          class Checker(html.parser.HTMLParser):
+              def __init__(self):
+                  super().__init__(convert_charrefs=True)
+                  self.stack = []
+                  self.errors = []
+                  self.has_csp_meta = False
+                  self.in_script = False
+                  self.script_has_src = False
+
+              def handle_starttag(self, tag, attrs):
+                  attr_map = dict(attrs)
+                  for k, v in attrs:
+                      if k.lower().startswith("on"):
+                          self.errors.append(f"Inline event handler attribute '{k}' on <{tag}>")
+                      if k.lower() in {"src", "href"} and v:
+                          val_clean = v.strip()
+                          if re.match(r"^(?:https?:)?//", val_clean, re.IGNORECASE):
+                              self.errors.append(f"External URL in {k}='{v}' on <{tag}>")
+                          if re.match(r"^(?:javascript|vbscript|data:text/html):", val_clean, re.IGNORECASE):
+                              self.errors.append(f"Unsafe URI scheme in {k}='{v}' on <{tag}>")
+                  if tag == "meta" and (attr_map.get("http-equiv", "").lower() == "content-security-policy"):
+                      self.has_csp_meta = bool(attr_map.get("content", "").strip())
+                  if tag == "script":
+                      self.in_script = True
+                      self.script_has_src = bool(attr_map.get("src"))
+                  if tag not in VOID_TAGS:
+                      self.stack.append(tag)
+
+              def handle_startendtag(self, tag, attrs):
+                  for k, v in attrs:
+                      if k.lower().startswith("on"):
+                          self.errors.append(f"Inline event handler attribute '{k}' on <{tag}/>")
+
+              def handle_data(self, data):
+                  if self.in_script and not self.script_has_src and data.strip():
+                      self.errors.append("Inline <script> code is disallowed by CSP")
+
+              def handle_endtag(self, tag):
+                  if tag == "script":
+                      self.in_script = False
+                      self.script_has_src = False
+                  if tag in VOID_TAGS:
+                      return
+                  if not self.stack or self.stack[-1] != tag:
+                      self.errors.append(f"Mismatched closing tag </{tag}> (stack={self.stack})")
+                  else:
+                      self.stack.pop()
+
+          index_html = pathlib.Path("web/index.html").read_text(encoding="utf-8")
+          parser = Checker()
+          parser.feed(index_html)
+          parser.close()
+
+          errors = list(parser.errors)
+          if parser.stack:
+              errors.append(f"Unclosed HTML tags: {parser.stack}")
+          if not parser.has_csp_meta:
+              errors.append("Missing <meta http-equiv='Content-Security-Policy'> in web/index.html")
+
+          app_js = pathlib.Path("web/app.js").read_text(encoding="utf-8")
+          for forbidden in (
+              "innerHTML",
+              "outerHTML",
+              "insertAdjacentHTML",
+              "document.write",
+              "document.writeln",
+              "eval(",
+              "Function(",
+              "javascript:",
+              "vbscript:",
+              "data:text/html",
+          ):
+              if forbidden in app_js:
+                  errors.append(f"Forbidden sink '{forbidden}' found in web/app.js")
+
+          app_css = pathlib.Path("web/app.css").read_text(encoding="utf-8")
+          if re.search(r"@import\b", app_css, re.IGNORECASE):
+              errors.append("@import is forbidden in web/app.css")
+          for css_url in re.findall(r"url\(\s*['\"]?([^)'\"\s]+)", app_css, re.IGNORECASE):
+              if re.match(r"^(?:https?:|//|javascript:|vbscript:|data:text/html)", css_url, re.IGNORECASE):
+                  errors.append(f"External or unsafe CSS url() in web/app.css: {css_url}")
+
+          json.loads(pathlib.Path("demo/data.json").read_text(encoding="utf-8"))
+
+          nginx_conf = pathlib.Path("deploy/nginx.conf").read_text(encoding="utf-8")
+          for header in ("Content-Security-Policy", "frame-ancestors 'none'", "X-Frame-Options", "X-Content-Type-Options"):
+              if header not in nginx_conf:
+                  errors.append(f"Missing '{header}' in deploy/nginx.conf")
+
+          if errors:
+              print("\n".join(errors), file=sys.stderr)
+              sys.exit(1)
+          print("HTML, CSP, JS safety, demo JSON, and nginx header checks passed.")
+          EOF
