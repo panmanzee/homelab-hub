@@ -47,6 +47,7 @@ jobs:
 
       - name: Build Windows installers (MSI and NSIS)
         working-directory: desktop
+        shell: bash
         run: tauri build --bundles msi,nsis -- --locked
 
       - name: Stage installer artifacts
